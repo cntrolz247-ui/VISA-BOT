@@ -1,0 +1,7 @@
+# Copia este archivo como referencia para configurar Telegram en entorno local.
+# No subas tokens reales al repositorio.
+
+telegram:
+  enabled: true
+  bot_token: "123456789:ABCdefGHIjklMNOpqrsTUVwxyz"
+  chat_id: "987654321"

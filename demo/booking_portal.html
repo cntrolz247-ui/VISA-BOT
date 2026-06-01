@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Portal Demo - Reserva de Citas</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    section { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+    .slot { display: inline-block; margin: 0.25rem; padding: 0.5rem 0.75rem; border: 1px solid #ccc; border-radius: 4px; cursor: pointer; }
+    .slot.available { background: #d4edda; border-color: #28a745; }
+    .slot.taken { background: #f8d7da; color: #888; cursor: not-allowed; }
+    .hidden { display: none; }
+    label { display: block; margin-top: 0.5rem; }
+    input, select { width: 100%; padding: 0.4rem; margin-top: 0.25rem; }
+    button { margin-top: 1rem; padding: 0.6rem 1rem; cursor: pointer; }
+    #status { padding: 0.75rem; background: #f0f0f0; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Portal Demo de Citas (solo pruebas locales)</h1>
+
+  <section id="login-section">
+    <h2>Inicio de sesión</h2>
+    <label>Email <input id="login-email" type="email" /></label>
+    <label>Contraseña <input id="login-password" type="password" /></label>
+    <button id="btn-login">Entrar</button>
+  </section>
+
+  <section id="calendar-section" class="hidden">
+    <h2>Calendario</h2>
+    <p id="calendar-hint">Las citas aparecen como disponibles tras unos segundos (simulación).</p>
+    <div id="slots"></div>
+  </section>
+
+  <section id="form-section" class="hidden">
+    <h2>Formulario de reserva</h2>
+    <label>Nombre <input id="first_name" /></label>
+    <label>Apellidos <input id="last_name" /></label>
+    <label>Pasaporte <input id="passport_number" /></label>
+    <label>Fecha de nacimiento <input id="date_of_birth" type="date" /></label>
+    <label>Nacionalidad <input id="nationality" /></label>
+    <label>Teléfono <input id="phone" /></label>
+    <label>Email <input id="email" type="email" /></label>
+    <div id="captcha-box" style="margin-top:1rem;padding:1rem;border:1px dashed #999;">
+      CAPTCHA simulado: escribe <strong>DEMO123</strong>
+      <input id="captcha-input" placeholder="Respuesta CAPTCHA" />
+    </div>
+    <button id="btn-confirm">Confirmar cita</button>
+  </section>
+
+  <div id="status">Estado: esperando inicio de sesión</div>
+
+  <script>
+    const slotsEl = document.getElementById('slots');
+    const statusEl = document.getElementById('status');
+    let selectedSlot = null;
+    let raceMode = false;
+
+    document.getElementById('btn-login').addEventListener('click', () => {
+      document.getElementById('login-section').classList.add('hidden');
+      document.getElementById('calendar-section').classList.remove('hidden');
+      statusEl.textContent = 'Estado: monitoreando calendario...';
+      renderSlots(false);
+      setTimeout(() => {
+        raceMode = true;
+        renderSlots(true);
+        statusEl.textContent = 'Estado: ¡cita disponible detectada!';
+      }, 3000);
+    });
+
+    function renderSlots(withAvailability) {
+      slotsEl.innerHTML = '';
+      ['2026-07-10 09:00', '2026-07-10 10:30', '2026-07-11 11:00'].forEach((slot, i) => {
+        const div = document.createElement('div');
+        div.className = 'slot ' + (withAvailability && i === 0 ? 'available' : 'taken');
+        div.textContent = slot + (withAvailability && i === 0 ? ' ✓' : ' (ocupado)');
+        if (withAvailability && i === 0) {
+          div.addEventListener('click', () => {
+            selectedSlot = slot;
+            document.getElementById('form-section').classList.remove('hidden');
+            statusEl.textContent = 'Estado: formulario abierto para ' + slot;
+          });
+        }
+        slotsEl.appendChild(div);
+      });
+    }
+
+    document.getElementById('btn-confirm').addEventListener('click', () => {
+      const captcha = document.getElementById('captcha-input').value.trim();
+      if (captcha !== 'DEMO123') {
+        statusEl.textContent = 'Estado: CAPTCHA incorrecto';
+        return;
+      }
+      if (raceMode && Math.random() < 0.25) {
+        statusEl.textContent = 'Estado: ERROR - La cita ya fue tomada por otro usuario';
+        document.getElementById('form-section').classList.add('hidden');
+        document.getElementById('calendar-section').classList.remove('hidden');
+        renderSlots(false);
+        setTimeout(() => {
+          raceMode = true;
+          renderSlots(true);
+          statusEl.textContent = 'Estado: nueva cita disponible';
+        }, 2000);
+        return;
+      }
+      statusEl.textContent = 'Estado: ¡Reserva confirmada para ' + selectedSlot + '!';
+    });
+  </script>
+</body>
+</html>
