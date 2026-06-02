@@ -1,79 +1,54 @@
-# Configuración del portal de pruebas local y selectores CSS/XPath.
-# Ajusta estos valores si cambias demo/booking_portal.html.
+# Configuración General del Entorno
+portal_url: "https://ais.usvisa-info.com/es-pe/niv/users/sign_in"
+client_profile_path: "data/client_profile.json"
+max_consecutive_failures: 5
+login_timeout_ms: 25000 
+calendar_poll_interval: 5.0 
+success_keywords:
+  - "reserva exitosa"
+  - "appointment scheduled"
+  - "confirmado"
 
-portal:
-  # Ruta relativa al HTML demo (se convierte a file:// automáticamente)
-  demo_html: demo/booking_portal.html
+# ------------------------------------------------------------------
+# CONFIGURACIÓN DE CAPTCHA (Listo para decidir)
+# ------------------------------------------------------------------
+# Alternativa A: Si usas tu servidor en PERÚ y no te salta Captcha frecuentemente
+captcha_provider: "demo"
+captcha_api_key: ""
 
-monitoring:
-  calendar_poll_interval: 0.15
-  max_consecutive_failures: 10
-  login_timeout_ms: 10000
-  form_timeout_ms: 5000
+# Alternativa B: Si decides usar el VPS en VIRGINIA o la embajada te bloquea
+# captcha_provider: "anti-captcha"
+# captcha_api_key: "TU_API_KEY_AQUI"
+# ------------------------------------------------------------------
 
+# Configuración del Navegador
+# FALSO (false): Si estás en tu servidor de Perú para ver el navegador abrirse.
+# VERDADERO (true): Si lo subes al VPS en Virginia o lo dejas en segundo plano.
+browser_headless: false 
+
+viewport_width: 1280
+viewport_height: 800
+browser_locale: "es-PE"
+browser_timezone_id: "America/Lima"
+browser_accept_language: "es-PE,es;q=0.9,en-US;q=0.8,en;q=0.7"
+browser_user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+# Selectores del DOM del Portal Real de la Embajada
 selectors:
   login:
-    email: "#login-email"
-    password: "#login-password"
-    submit: "#btn-login"
+    email: "input[type='email']"
+    password: "input[type='password']"
+    submit: "input[type='submit']"
+    policy_checkbox: "label[for='policy_confirmed']"
   calendar:
-    section: "#calendar-section"
-    available_slot: ".slot.available"
-  form:
-    section: "#form-section"
-    first_name: "#first_name"
-    last_name: "#last_name"
-    passport_number: "#passport_number"
-    date_of_birth: "#date_of_birth"
-    nationality: "#nationality"
-    phone: "#phone"
-    email: "#email"
-    captcha_input: "#captcha-input"
-    confirm_button: "#btn-confirm"
-  status: "#status"
+    section: "table.appointments-table"
+    slots: "td.available-day"
+    body: "body"
+  status: "#flash_messages"
 
-messages:
-  slot_taken: "ya fue tomada"
-  success_keywords:
-    - confirmada
-    - confirmado
-
-captcha:
-  enabled: false
-  demo_answer: "DEMO123"
-  service: "demo"
-  api_key: ""
-  auto_detect: true
-
-browser:
-  headless: false
-  viewport_width: 1280
-  viewport_height: 720
-  locale: es-ES
-  timezone_id: Europe/Madrid
-  accept_language: "es-ES,es;q=0.9,en;q=0.8"
-  user_agent: ""
-
+# Suite de Camuflaje Humano Avanzado
 stealth:
   enabled: true
-  human_delay_min_ms: 100
+  human_delay_min_ms: 150
   human_delay_max_ms: 400
-  inject_consistency_scripts: false
-
-telegram:
-  enabled: false
-  # Preferible: definir TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID como variables de entorno
-  bot_token: ""
-  chat_id: ""
-
-paths:
-  client_profile: data/client_profile.json
-
-# Tabla de hechos transaccional para BI (JSONL o CSV rotativo)
-telemetry:
-  enabled: true
-  format: jsonl
-  output_dir: data/metrics
-  file_prefix: booking_events
-  rotate_max_bytes: 10485760
-  rotate_backup_count: 5
+  inject_consistency_scripts: true

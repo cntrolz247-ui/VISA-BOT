@@ -105,18 +105,24 @@ class AutoBookingBot:
         return build_captcha_solver(self.config, human=human)
 
     async def run(self, max_successful_bookings: int = 1) -> None:
+        # 1. Inicializar la sesión del navegador camuflada
         self.session = await BrowserSession.create(self.config, headless=self.headless)
         page = self.session.page
 
+        # 2. Inicializar o construir el resolvedor de CAPTCHAs antes de intentar el login
         if self.captcha_solver is None:
             self.captcha_solver = build_captcha_solver(self.config, human=self.session.human)
 
+        # 3. MODIFICACIÓN CRÍTICA: Inyectamos el `captcha_solver` dentro de AuthManager
         auth = AuthManager(
-            self.profile,
-            self.config,
+            profile=self.profile,
+            config=self.config,
             metrics_collector=self.metrics_collector,
             human=self.session.human,
+            captcha_solver=self.captcha_solver,  # ◄ Inyección añadida para bypass en login
         )
+        
+        # 4. Intentar autenticación en la embajada
         if not await auth.login(page):
             await self._shutdown()
             return

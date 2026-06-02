@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 
+from playwright_stealth import stealth_async
 from src.config import AppConfig
 from src.human_simulator import HumanSimulator
 from src.stealth_scripts import inject_browser_consistency_scripts
@@ -24,17 +25,26 @@ class BrowserSession:
     async def create(cls, config: AppConfig, headless: bool | None = None) -> "BrowserSession":
         use_headless = config.browser_headless if headless is None else headless
         pw = await async_playwright().start()
+       launch_args = [
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-infobars",
+            "--window-position=0,0",
+            "--ignore-certificate-errors",
+        ]
+        
         browser = await pw.chromium.launch(
             headless=use_headless,
-            args=["--disable-blink-features=AutomationControlled"],
+            args=launch_args,
         )
 
-        context_kwargs = {
+       context_kwargs = {
             "viewport": {"width": config.viewport_width, "height": config.viewport_height},
             "locale": config.browser_locale,
             "timezone_id": config.browser_timezone_id,
             "extra_http_headers": {
                 "Accept-Language": config.browser_accept_language,
+                "Upgrade-Insecure-Requests": "1",
             },
         }
         if config.browser_user_agent:
@@ -43,8 +53,9 @@ class BrowserSession:
         context = await browser.new_context(**context_kwargs)
         page = await context.new_page()
 
-        if config.stealth.inject_consistency_scripts:
-            await inject_browser_consistency_scripts(page, enabled=True)
+        if config.stealth.enabled:
+            await stealth_async(page)
+            logger.info("Camuflaje avanzado (playwright-stealth) aplicado correctamente a la página.")
 
         human = HumanSimulator(
             page=page,
