@@ -1,9 +1,9 @@
-"""Autenticación en el portal real de la embajada con resolución de CAPTCHA."""
+"""Autenticación en el portal con soporte para bypass de CAPTCHA real y simulación humana."""
 
 from __future__ import annotations
 
-import logging
 import asyncio
+import logging
 from typing import Optional
 
 from playwright.async_api import Page
@@ -11,14 +11,13 @@ from playwright.async_api import Page
 from src.config import AppConfig
 from src.human_simulator import HumanSimulator
 from src.metrics import MetricsCollector, measure_latency
-from src.models import ClientProfile, BotError, ErrorCategory
-from src.captcha import AntiCaptchaSolver  # Asegúrate de importar tu resolvedor real
+from src.models import ClientProfile, BotError, ErrorCategory  # ◄ CORREGIDO: Importaciones válidas
 
 logger = logging.getLogger(__name__)
 
 
 class AuthManager:
-    """Gestiona el inicio de sesión inyectando credenciales y resolviendo CAPTCHAs reales."""
+    """Gestiona el inicio de sesión inyectando credenciales y resolviendo CAPTCHAs."""
 
     def __init__(
         self,
@@ -26,7 +25,7 @@ class AuthManager:
         config: AppConfig,
         metrics_collector: Optional[MetricsCollector] = None,
         human: Optional[HumanSimulator] = None,
-        captcha_solver: Optional[AntiCaptchaSolver] = None,  # Inyección del resolvedor
+        captcha_solver: Optional[Any] = None,  # Acepta el solver inyectado por el orquestador
     ) -> None:
         self.profile = profile
         self.config = config
@@ -41,109 +40,84 @@ class AuthManager:
         url = portal_url or self.config.portal_url
         sel = self.config.selectors
 
-        logger.info("Navegando a la página de la embajada: %s", url)
-        # Usamos networkidle para asegurar que carguen los scripts pesados de Cloudflare/Google reCAPTCHA
+        logger.info("Navegando a %s", url)
+        # Cambiado a networkidle para asegurar la carga completa de scripts de seguridad perimetral
         await page.goto(url, wait_until="networkidle")
 
         credentials = self.profile.credentials
 
-        # 1. Rellenar credenciales con simulación humana si está activa
-        logger.info("Inyectando credenciales del perfil...")
-        if self.human:
+        # 1. Escritura de credenciales
+        if self.human and self.config.stealth.enabled:
             await self.human.human_type(sel.login.email, credentials["email"])
-            await self.human.random_delay(200, 450)
+            await self.human.random_delay(200, 400)
             await self.human.human_type(sel.login.password, credentials["password"])
             await self.human.random_delay(300, 600)
-            # Aceptamos los términos y condiciones si el portal real tiene el checkbox
+            
+            # Soportar el checkbox de políticas si se configura para el portal real
             if hasattr(sel.login, "policy_checkbox") and sel.login.policy_checkbox:
-                await page.click(sel.login.policy_checkbox)
+                try:
+                    await page.click(sel.login.policy_checkbox)
+                    await self.human.random_delay(150, 300)
+                except Exception:
+                    pass
         else:
             await page.fill(sel.login.email, credentials["email"])
             await page.fill(sel.login.password, credentials["password"])
             if hasattr(sel.login, "policy_checkbox") and sel.login.policy_checkbox:
-                await page.check(sel.login.policy_checkbox)
+                try:
+                    await page.check(sel.login.policy_checkbox)
+                except Exception:
+                    pass
 
-        # 2. Gestión y resolución del reCAPTCHA v2 de la embajada
-        logger.info("Buscando desafíos CAPTCHA en la página de login...")
-        
-        # Selector común del contenedor del reCAPTCHA v2 de Google
-        recaptcha_anchor_selector = "iframe[src*='google.com/recaptcha/api2/anchor']"
-        
+        # 2. Detección Inteligente de reCAPTCHA v2 (Entorno Real)
+        recaptcha_iframe_selector = "iframe[src*='google.com/recaptcha/api2/anchor']"
         try:
-            # Esperamos brevemente a ver si el elemento del captcha aparece en el DOM
-            await page.wait_for_selector(recaptcha_anchor_selector, timeout=4000)
-            logger.warning("¡CAPTCHA detectado! Iniciando proceso de bypass...")
-            
+            # Buscamos si Cloudflare o Google desplegaron el captcha (esperamos max 3.5 segundos)
+            await page.wait_for_selector(recaptcha_iframe_selector, timeout=3500)
+            logger.warning("¡Desafío CAPTCHA detectado en el Login! Activando contramedidas...")
+
             if not self.captcha_solver:
                 raise BotError(
-                    message="Se detectó un CAPTCHA pero no se ha configurado ningún captcha_solver real.",
+                    message="Se requiere resolución de CAPTCHA pero no se inyectó ningún solver.",
                     category=ErrorCategory.CAPTCHA_ERROR
                 )
 
-            # Extraemos la clave pública ('sitekey') que usa Google en el portal de la embajada
-            # Normalmente se encuentra en el parámetro 'k' de la URL del iframe o en un atributo 'data-sitekey'
-            captcha_iframe = page.locator(recaptcha_anchor_selector)
-            iframe_src = await captcha_iframe.get_attribute("src")
-            
-            if not iframe_src or "k=" not in iframe_src:
-                raise BotError(
-                    message="No se pudo extraer la 'sitekey' desde el iframe de Google",
-                    category=ErrorCategory.CAPTCHA_ERROR
-                )
-                
-            # Parseamos la sitekey aislándola de los parámetros URL
-            site_key = iframe_src.split("k=")[1].split("&")[0]
-            logger.info(f"Sitekey extraída con éxito: {site_key}")
-
-            # Construimos el contexto requerido por nuestro AntiCaptchaSolver
-            captcha_context = {
-                "site_key": site_key,
-                "page_url": page.url
-            }
-
-            # Llamamos de forma asíncrona al servicio externo (ej. Anti-Captcha) sin congelar el bot
-            # El tipo de captcha mapeado desde tus modelos (ej. CaptchaType.RECAPTCHA_V2)
-            from src.models import CaptchaType
-            captcha_token = await self.captcha_solver.solve(CaptchaType.RECAPTCHA_V2, captcha_context)
-            
-            # 3. Inyectar el token de solución directamente en el DOM oculto
-            # Google valida el login leyendo el text-area oculto llamado 'g-recaptcha-response'
-            logger.info("Inyectando el token de solución recibido del servicio externo...")
-            await page.evaluate(
-                f"""() => {{
-                    document.getElementById('g-recaptcha-response').innerHTML = '{captcha_token}';
-                    if (typeof verifyCallback === 'function') {{ verifyCallback('{captcha_token}'); }}
-                }}"""
-            )
-            await asyncio.sleep(1.0) # Pequeña pausa para asentamiento del script
-
-        except Exception as e:
-            # Si lanza un TimeoutError significa que la IP está limpia y la embajada no activó el captcha para esta sesión
-            if "Timeout" in type(e).__name__ or "timeout" in str(e).lower():
-                logger.info("No se presentó ningún desafío CAPTCHA en este intento de Login. Continuando directo.")
-            else:
-                # Si fue otro fallo (ej: API del servicio caída), lanzamos el error controlado
-                logger.error(f"Error crítico en la fase de bypass del CAPTCHA: {str(e)}")
+            # Si el resolvedor inyectado requiere la interacción directa con la página (Manual o API)
+            # Delegamos la ejecución de forma asíncrona segura
+            captcha_success = await self.captcha_solver.solve(page)
+            if not captcha_success:
+                logger.error("El resolvedor de CAPTCHA reportó un fallo.")
                 return False
 
-        # 4. Enviar el formulario
+        except Exception as e:
+            # Si lanza un Timeout, significa que tu IP está limpia y avanzamos directo sin trabar el bot
+            if "Timeout" in type(e).__name__ or "timeout" in str(e).lower():
+                logger.info("No se presentó ningún desafío CAPTCHA en el login. Continuando...")
+            else:
+                logger.error(f"Error crítico en la fase de evaluación de CAPTCHA: {str(e)}")
+                return False
+
+        # 3. Envío del formulario de autenticación
         logger.info("Haciendo clic en el botón de ingresar...")
-        if self.human:
+        if self.human and self.config.stealth.enabled:
             await self.human.human_click(sel.login.submit)
         else:
             await page.click(sel.login.submit)
 
-        # 5. Validar si el login tuvo éxito (Buscando el contenedor del calendario)
+        # 4. Verificación del éxito del Login (Buscando la sección del calendario)
         try:
             await page.wait_for_selector(
                 sel.calendar.section,
                 state="visible",
                 timeout=self.config.login_timeout_ms,
             )
-            logger.info("¡Login completado con éxito! El panel del calendario es completamente visible.")
+            logger.info("Login exitoso — El contenedor del calendario está visible.")
             return True
         except Exception:
-            logger.error("El proceso de Login falló: El calendario no apareció (credenciales incorrectas o baneo temporal).")
-            # Opcional: Tomar una captura de pantalla para auditoría en el panel React
-            await page.screenshot(path="data/metrics/failed_login.png")
+            logger.error("Login fallido: El calendario no apareció dentro del timeout establecido.")
+            # Tomamos evidencia fotográfica del baneo o error de credenciales
+            try:
+                await page.screenshot(path="data/metrics/auth_failed_screen.png")
+            except Exception:
+                pass
             return False

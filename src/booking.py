@@ -1,30 +1,29 @@
-"""Motor de auto-reserva y recuperación de sesión."""
+"""Motor de ejecución de reservas automáticas con soporte de camuflaje humano."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 
 from playwright.async_api import Page
 
-from src.captcha import CaptchaSolver
 from src.config import AppConfig
 from src.human_simulator import HumanSimulator
-from src.metrics import MetricsCollector, measure_latency
-from src.models import CircuitBreaker, ClientProfile
+from src.metrics import EventStatus, MetricsCollector, measure_latency
+from src.models import BotState, CircuitBreaker, ClientProfile
 
 logger = logging.getLogger(__name__)
 
 
 class BookingEngine:
-    """Ejecuta clic en slot, relleno de formulario, CAPTCHA y confirmación."""
+    """Ejecuta el flujo interactivo de reserva una vez detectado un slot disponible."""
 
     def __init__(
         self,
         profile: ClientProfile,
         config: AppConfig,
-        captcha_solver: CaptchaSolver,
+        captcha_solver: Any,
         circuit_breaker: CircuitBreaker,
         metrics_collector: Optional[MetricsCollector] = None,
         human: Optional[HumanSimulator] = None,
@@ -38,108 +37,106 @@ class BookingEngine:
         self.last_latency_ms: float | None = None
         self.last_metric_event = None
 
-    async def _fill_form(self, page: Page) -> None:
-        applicant = self.profile.applicant
-        form = self.config.selectors.form
-
-        await page.wait_for_selector(
-            form.section,
-            state="visible",
-            timeout=self.config.form_timeout_ms,
-        )
-
-        fields = [
-            (form.first_name, applicant["first_name"]),
-            (form.last_name, applicant["last_name"]),
-            (form.passport_number, applicant["passport_number"]),
-            (form.date_of_birth, applicant["date_of_birth"]),
-            (form.nationality, applicant["nationality"]),
-            (form.phone, applicant["phone"]),
-            (form.email, applicant["email"]),
-        ]
-
-        if self.human and self.config.stealth.enabled:
-            for selector, value in fields:
-                await self.human.human_type(selector, value)
-                await self.human.random_delay(80, 180)
-        else:
-            await asyncio.gather(
-                *[page.fill(selector, value) for selector, value in fields]
-            )
-
-        logger.info("Formulario rellenado (%d campos).", len(applicant))
-
-    async def _click_available_slot(self, page: Page) -> None:
-        selector = self.config.selectors.calendar.available_slot
-        if self.human:
-            await self.human.click(selector)
-        else:
-            await page.click(selector)
-
-    async def _confirm_booking(self, page: Page) -> tuple[bool, str]:
-        captcha_ok = await self.captcha_solver.solve(page)
-        if not captcha_ok:
-            return False, ""
-
-        confirm_selector = self.config.selectors.form.confirm_button
-        if self.human:
-            await self.human.random_delay(150, 350)
-            await self.human.click(confirm_selector)
-        else:
-            await page.click(confirm_selector)
-
-        await page.wait_for_timeout(300)
-
-        status_text = await page.text_content(self.config.selectors.status) or ""
-        status_lower = status_text.lower()
-
-        if self.config.slot_taken_message in status_lower:
-            logger.warning("Cita tomada por otro usuario durante la confirmación.")
-            return False, status_text
-
-        if any(kw in status_lower for kw in self.config.success_keywords):
-            logger.info("¡Reserva confirmada exitosamente!")
-            return True, status_text
-
-        logger.warning("Resultado de confirmación ambiguo: %s", status_text)
-        return False, status_text
-
     @measure_latency(action="booking.execute", module="src.booking")
-    async def execute(self, page: Page) -> tuple[bool, str]:
-        self.circuit_breaker.start_booking()
+    async def execute(self, page: Page) -> Tuple[bool, str]:
+        """
+        Hace clic en el slot libre, rellena el formulario de visado e inyecta la solución CAPTCHA.
+        """
+        sel = self.config.selectors
+        
+        if self.circuit_breaker.state == BotState.STOPPED:
+            return False, "Bot detenido por el Circuit Breaker"
+
         try:
-            await self._click_available_slot(page)
-            await self._fill_form(page)
-            success, status_text = await self._confirm_booking(page)
+            logger.info("¡Slot detectado! Iniciando secuencia automatizada de reserva...")
+            
+            # 1. Hacer clic en el primer espacio disponible en el calendario
+            if self.human and self.config.stealth.enabled:
+                await self.human.human_click(sel.calendar.available_slot)
+            else:
+                await page.click(sel.calendar.available_slot)
 
-            if success:
-                self.circuit_breaker.record_success()
-                return True, status_text
+            # 2. Esperar a que el contenedor del formulario sea interactivo
+            await page.wait_for_selector(sel.form.section, state="visible", timeout=self.config.form_timeout_ms)
+            
+            # 3. Rellenar los datos del solicitante (Sincronizado con client_profile.json)
+            applicant = self.profile.applicant
+            
+            if self.human and self.config.stealth.enabled:
+                await self.human.human_type(sel.form.first_name, applicant.get("first_name", ""))
+                await self.human.random_delay(100, 250)
+                await self.human.human_type(sel.form.last_name, applicant.get("last_name", ""))
+                await self.human.random_delay(150, 300)
+                await self.human.human_type(sel.form.passport_number, applicant.get("passport_number", ""))
+                await self.human.random_delay(100, 200)
+                await self.human.human_type(sel.form.date_of_birth, applicant.get("date_of_birth", ""))
+                await self.human.random_delay(200, 400)
+                await self.human.human_type(sel.form.nationality, applicant.get("nationality", ""))
+                await self.human.random_delay(100, 300)
+                await self.human.human_type(sel.form.phone, applicant.get("phone", ""))
+                await self.human.random_delay(150, 250)
+                await self.human.human_type(sel.form.email, applicant.get("email", ""))
+                await self.human.random_delay(200, 500)
+            else:
+                await page.fill(sel.form.first_name, applicant.get("first_name", ""))
+                await page.fill(sel.form.last_name, applicant.get("last_name", ""))
+                await page.fill(sel.form.passport_number, applicant.get("passport_number", ""))
+                await page.fill(sel.form.date_of_birth, applicant.get("date_of_birth", ""))
+                await page.fill(sel.form.nationality, applicant.get("nationality", ""))
+                await page.fill(sel.form.phone, applicant.get("phone", ""))
+                await page.fill(sel.form.email, applicant.get("email", ""))
 
-            self.circuit_breaker.record_failure("cita_no_disponible")
-            return False, status_text
+            # 4. MODIFICACIÓN CRÍTICA: Invocación unificada del Resolvedor de CAPTCHA
+            logger.info("Resolviendo captcha del formulario de confirmación...")
+            captcha_success = await self.captcha_solver.solve(page)
+            if not captcha_success:
+                self.circuit_breaker.record_failure("Fallo crítico en la resolución del CAPTCHA del formulario.")
+                return False, "Fallo en el bypass de CAPTCHA"
+
+            # 5. Envío del formulario definitivo
+            logger.info("Enviando formulario de confirmación de cita...")
+            if self.human and self.config.stealth.enabled:
+                await self.human.human_click(sel.form.confirm_button)
+            else:
+                await page.click(sel.form.confirm_button)
+
+            # 6. Evaluar la respuesta del servidor perimetral
+            await page.wait_for_selector(sel.status, state="visible", timeout=10000)
+            status_text = await page.text_content(sel.status) or ""
+            
+            if self.config.slot_taken_message.lower() in status_text.lower():
+                logger.warning("Lástima: El slot de cita fue tomado por otro usuario milisegundos antes.")
+                return False, "Slot tomado por concurrencia externa"
+
+            if any(kw.lower() in status_text.lower() for kw in self.config.success_keywords):
+                logger.info("¡ÉXITO ABSOLUTO! Cita agendada y confirmada en la embajada.")
+                self.circuit_breaker.reset()
+                return True, f"Reserva exitosa: {status_text.strip()}"
+
+            self.circuit_breaker.record_failure(f"Respuesta inesperada del servidor: {status_text}")
+            return False, f"Estado desconocido: {status_text.strip()}"
 
         except Exception as exc:
-            logger.exception("Error durante auto-reserva: %s", exc)
-            self.circuit_breaker.record_failure(str(exc))
-            return False, ""
+            reason = f"Error de ejecución en BookingEngine: {str(exc)}"
+            logger.error(reason)
+            self.circuit_breaker.record_failure(reason)
+            return False, reason
 
 
 class SessionRecovery:
-    """Regresa al calendario tras un fallo para reanudar el monitoreo."""
+    """Permite regresar al estado seguro del calendario si una transacción falla."""
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
 
-    async def return_to_calendar(self, page: Page) -> None:
-        logger.info("Recuperando sesión — regresando al calendario...")
+    async def return_to_calendar(self, page: Page) -> bool:
+        logger.info("Iniciando procedimiento de recuperación automática de sesión...")
         try:
-            await page.wait_for_selector(
-                self.config.selectors.calendar.section,
-                state="visible",
-                timeout=self.config.login_timeout_ms,
-            )
-            logger.info("Calendario restaurado. Reanudando monitoreo.")
-        except Exception:
-            logger.warning("No se pudo restaurar calendario; recargando página...")
-            await page.reload(wait_until="domcontentloaded")
+            # Forzamos una recarga limpia directo a la url base para saltar popups atascados
+            await page.goto(self.config.portal_url, wait_until="networkidle")
+            await page.wait_for_selector(self.config.selectors.calendar.section, timeout=10000)
+            logger.info("Sesión restablecida con éxito — Bot de vuelta en el área de monitoreo.")
+            return True
+        except Exception as e:
+            logger.error(f"Fallo crítico en SessionRecovery: El portal no responde de forma estable. {str(e)}")
+            return False
