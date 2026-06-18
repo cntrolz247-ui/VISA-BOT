@@ -1,11 +1,11 @@
-"""Carga y validación de config.yaml."""
+"""Carga y validación de config.yaml — Listo para producción Dual."""
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, List
 
 import yaml
 
@@ -18,12 +18,13 @@ class LoginSelectors:
     email: str
     password: str
     submit: str
+    policy_checkbox: str = ""  # Soportado para el portal real
 
 
 @dataclass(frozen=True)
 class CalendarSelectors:
     section: str
-    available_slot: str
+    available_slot: str  # Corregido: Mapea directamente con monitor.py
 
 
 @dataclass(frozen=True)
@@ -67,8 +68,6 @@ class TelemetryConfig:
 
 @dataclass(frozen=True)
 class StealthConfig:
-    """Simulación humana e scripts de consistencia (no evasión anti-bot)."""
-
     enabled: bool
     human_delay_min_ms: int
     human_delay_max_ms: int
@@ -95,7 +94,7 @@ class AppConfig:
     login_timeout_ms: int
     form_timeout_ms: int
     slot_taken_message: str
-    success_keywords: list[str]
+    success_keywords: List[str]
     browser_headless: bool
     viewport_width: int
     viewport_height: int
@@ -112,21 +111,34 @@ class AppConfig:
 
     @property
     def captcha_demo_answer(self) -> str:
-        """Compatibilidad con módulos que usaban captcha_demo_answer directo."""
         return self.captcha.demo_answer
 
     @classmethod
     def load(cls, config_path: Path | None = None) -> "AppConfig":
+        """Reincorporado para compatibilidad absoluta con autobooking_poc.py."""
         path = config_path or DEFAULT_CONFIG_PATH
         raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
 
-        demo_html = PROJECT_ROOT / raw["portal"]["demo_html"]
-        portal_url = demo_html.as_uri()
+        # Determinar URL (Local demo o producción real)
+        if "portal" in raw and "demo_html" in raw["portal"] and raw["portal"]["demo_html"]:
+            demo_html = PROJECT_ROOT / raw["portal"]["demo_html"]
+            portal_url = demo_html.as_uri()
+        else:
+            portal_url = raw.get("portal_url", "https://ais.usvisa-info.com/es-pe/niv/users/sign_in")
 
+        # Mapeo de Selectores
         sel = raw["selectors"]
         selectors = PortalSelectors(
-            login=LoginSelectors(**sel["login"]),
-            calendar=CalendarSelectors(**sel["calendar"]),
+            login=LoginSelectors(
+                email=sel["login"]["email"],
+                password=sel["login"]["password"],
+                submit=sel["login"]["submit"],
+                policy_checkbox=sel["login"].get("policy_checkbox", ""),
+            ),
+            calendar=CalendarSelectors(
+                section=sel["calendar"]["section"],
+                available_slot=sel["calendar"]["available_slot"], # Enlazado perfectamente
+            ),
             form=FormSelectors(**sel["form"]),
             status=sel["status"],
         )
@@ -134,38 +146,28 @@ class AppConfig:
         monitoring = raw["monitoring"]
         messages = raw["messages"]
         browser = raw["browser"]
+        
+        # Configuración de Telegram (Evita que notifier.py falle)
         telegram_raw = raw.get("telegram", {})
-
         bot_token = os.getenv("TELEGRAM_BOT_TOKEN") or telegram_raw.get("bot_token", "")
         chat_id = os.getenv("TELEGRAM_CHAT_ID") or telegram_raw.get("chat_id", "")
-        enabled = telegram_raw.get("enabled", False) and bool(bot_token and chat_id)
+        telegram_enabled = telegram_raw.get("enabled", False) and bool(bot_token and chat_id)
 
-        profile_rel = raw.get("paths", {}).get("client_profile", "data/client_profile.json")
-        telemetry_raw = raw.get("telemetry", {})
-        stealth_raw = raw.get("stealth", {})
+        # Configuración de CAPTCHA compatible con Entornos Inyectados
         captcha_raw = raw.get("captcha", {})
-
         captcha_api_key = os.getenv("CAPTCHA_API_KEY") or captcha_raw.get("api_key", "")
-        if captcha_api_key.startswith("${") and captcha_api_key.endswith("}"):
-            env_name = captcha_api_key[2:-1]
-            captcha_api_key = os.getenv(env_name, "")
+        captcha_service = os.getenv("CAPTCHA_PROVIDER") or captcha_raw.get("service", "demo")
 
-        stealth = StealthConfig(
-            enabled=bool(stealth_raw.get("enabled", True)),
-            human_delay_min_ms=int(stealth_raw.get("human_delay_min_ms", 100)),
-            human_delay_max_ms=int(stealth_raw.get("human_delay_max_ms", 400)),
-            inject_consistency_scripts=bool(
-                stealth_raw.get("inject_consistency_scripts", False)
-            ),
-        )
+        # Configuración Headless Flexible (Entorno-Agnóstico)
+        env_headless = os.getenv("BROWSER_HEADLESS")
+        if env_headless is not None:
+            headless_mode = env_headless.lower() in ("true", "1", "yes")
+        else:
+            headless_mode = bool(browser.get("headless", False))
 
-        captcha = CaptchaConfig(
-            enabled=bool(captcha_raw.get("enabled", False)),
-            demo_answer=str(captcha_raw.get("demo_answer", "DEMO123")),
-            service=str(captcha_raw.get("service", "demo")),
-            api_key=str(captcha_api_key),
-            auto_detect=bool(captcha_raw.get("auto_detect", True)),
-        )
+        stealth_raw = raw.get("stealth", {})
+        telemetry_raw = raw.get("telemetry", {})
+        profile_rel = raw.get("paths", {}).get("client_profile", "data/client_profile.json")
 
         return cls(
             portal_url=portal_url,
@@ -176,19 +178,28 @@ class AppConfig:
             form_timeout_ms=int(monitoring["form_timeout_ms"]),
             slot_taken_message=str(messages["slot_taken"]),
             success_keywords=list(messages["success_keywords"]),
-            browser_headless=bool(browser.get("headless", False)),
+            browser_headless=headless_mode,
             viewport_width=int(browser.get("viewport_width", 1280)),
             viewport_height=int(browser.get("viewport_height", 720)),
             browser_locale=str(browser.get("locale", "es-ES")),
             browser_timezone_id=str(browser.get("timezone_id", "Europe/Madrid")),
-            browser_accept_language=str(
-                browser.get("accept_language", "es-ES,es;q=0.9,en;q=0.8")
-            ),
+            browser_accept_language=str(browser.get("accept_language", "es-ES,es;q=0.9,en;q=0.8")),
             browser_user_agent=str(browser.get("user_agent", "")),
-            stealth=stealth,
-            captcha=captcha,
+            stealth=StealthConfig(
+                enabled=bool(stealth_raw.get("enabled", True)),
+                human_delay_min_ms=int(stealth_raw.get("human_delay_min_ms", 100)),
+                human_delay_max_ms=int(stealth_raw.get("human_delay_max_ms", 400)),
+                inject_consistency_scripts=bool(stealth_raw.get("inject_consistency_scripts", False)),
+            ),
+            captcha=CaptchaConfig(
+                enabled=bool(captcha_raw.get("enabled", False)),
+                demo_answer=str(captcha_raw.get("demo_answer", "DEMO123")),
+                service=str(captcha_service),
+                api_key=str(captcha_api_key),
+                auto_detect=bool(captcha_raw.get("auto_detect", True)),
+            ),
             telegram=TelegramConfig(
-                enabled=enabled,
+                enabled=telegram_enabled,
                 bot_token=bot_token,
                 chat_id=str(chat_id),
             ),
